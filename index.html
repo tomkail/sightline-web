@@ -176,6 +176,9 @@
     -webkit-mask-image:radial-gradient(ellipse at 50% 42%,transparent var(--h),#000 calc(var(--h) + 30%)); mask-image:radial-gradient(ellipse at 50% 42%,transparent var(--h),#000 calc(var(--h) + 30%)); }
   .bad .vg { opacity:1; }
   #hud { pointer-events:none; }
+  #rd { position:absolute; inset:0; z-index:5; pointer-events:none; }
+  #rd button { pointer-events:auto; }
+  #play.ready #gm, #play.ready .tp { display:none; }
   #hud .mini { pointer-events:auto; }
   #rv { display:flex; flex-wrap:wrap; gap:4px; max-width:190px; }
   .rv { width:44px; text-align:center; }
@@ -343,6 +346,13 @@
     <div id="bt"><span id="pil">On target</span><div id="gm"><div id="gmf"></div></div></div>
   </div>
   <div id="in" class="hidden"><div class="stage"><div class="grow"></div><div class="ctr"><div class="slb" id="sl"></div></div><div class="ctr" style="margin-top:14px;height:40px"><div class="tab" id="it"></div></div><div class="grow"></div><div class="grow"></div></div></div>
+  <div id="rd" class="hidden"><div class="stage"><div style="height:92px;flex:none"></div>
+    <div class="ctr"><div class="tab" style="font-size:34px">Get ready!</div></div>
+    <div class="strap" id="rdTx" style="margin-top:14px"></div>
+    <div class="ctr" style="margin-top:10px;height:30px"><span class="tb y" id="rdN"></span></div>
+    <div class="grow"></div>
+    <div class="ft" id="rdB"><button class="mini sm" id="btnRdBack">Back</button><button class="mini sm hold" id="btnRdGo">Hold to start now</button></div>
+    <div style="height:64px;flex:none"></div></div></div>
   <div class="fl" id="fl"></div>
 </section>
 
@@ -431,6 +441,7 @@ const COL = ['#ff4fa3', '#ffc61a', '#12b0f2', '#3dff8f', '#ff7a1a', '#b48cff', '
 const pickFree = (all, taken) => { const free = all.filter(x => !taken.includes(x)); const pool = free.length ? free : all; return pool[Math.floor(Math.random() * pool.length)]; };
 cfg.name = store.get('nick', '') || pickFree(NICK, []);
 cfg.col = store.get('col', '') || pickFree(COL, []);
+const PID = (() => { try { let v = sessionStorage.getItem('sl_pid'); if (!v) { v = Math.random().toString(36).slice(2, 10); sessionStorage.setItem('sl_pid', v); } return v; } catch { return Math.random().toString(36).slice(2, 10); } })();
 // key, name, one line for the lobby, a sentence for the mode card, icon, two card colours
 const MODE_LIST = [
   ['classic', 'Classic', 'Just keep sight', 'Keep the target in view. Lose it for too long and you are out.', 'eye', '#12c7a0', '#4fe0bf'],
@@ -931,33 +942,58 @@ function isGuest() { return online && !isHost; }   // joined someone else's game
 function alone() { return Object.keys(players).length < 2; }
 function targetCm() { return (!isHost && online && game.targetCm) || cfg.markerCm; }
 function resetPlayersForRound() { for (const p of Object.values(players)) Object.assign(p, { alive: true, health: 1, outAt: null }); }
-function newPlayer(name, col) { return { name, col, alive: game.state === 'lobby', health: 1, seen: false, dist: null, rate: 0 }; }
+function newPlayer(name, col) { return { name, col, alive: game.state !== 'playing' && game.state !== 'countdown', health: 1, seen: false, dist: null, rate: 0 }; }
 
 // ----- host side -----
-function hostGame(withSync) {
-  isHost = true; online = withSync; myId = 'host'; roomCode = ''; codeReady = false;
+// The room code goes in the address bar, so the link there is the invite (and survives a reload).
+function setRoomUrl() {
+  try { history.replaceState(null, '', location.pathname + (online && roomCode ? '?room=' + roomCode : '')); } catch {}
+  try { if (isHost && online && roomCode) sessionStorage.setItem('sl_hosting', roomCode); else sessionStorage.removeItem('sl_hosting'); } catch {}
+}
+// Phones drop their link to the matchmaking server whenever the browser goes into the background (sending the code
+// from another app, the screen locking, a network blip). Without that link nobody new can find the host, so keep reconnecting.
+let netOk = true;
+function keepPeer() {
+  const p = peer;
+  if (!p || p.destroyed || !p.disconnected) return;
+  try { p.reconnect(); } catch {}
+}
+setInterval(keepPeer, 3000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) keepPeer(); });
+function hostGame(withSync, want) {
+  isHost = true; online = withSync; myId = 'host'; roomCode = ''; codeReady = false; netOk = true;
   hostMode = withSync ? (MODE[store.get('mode', 'classic')] ? store.get('mode', 'classic') : 'classic') : 'classic';
   game = { state: 'lobby', mode: hostMode, seed: 1, grace: cfg.grace, targetCm: cfg.markerCm, photos: cfg.photos, round: 0 };
   players = { host: newPlayer(cfg.name, cfg.col) };
   enterLobby();
   if (!withSync) return;
   if (!window.Peer) { toast('Sync library failed to load.'); return; }
-  const tryCode = () => {
-    roomCode = Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.random() * 24 | 0]).join('');
+  const tryCode = first => {
+    roomCode = first || Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.random() * 24 | 0]).join('');
     const p = peer = new Peer(ROOM_PREFIX + roomCode);
-    p.on('open', () => { if (peer !== p) return; codeReady = true; renderLobby(); });
-    p.on('error', e => { if (peer !== p) return; if (e.type === 'unavailable-id') { p.destroy(); tryCode(); } else toast('Sync error: ' + e.type); });
+    p.on('open', () => { if (peer !== p) return; codeReady = true; netOk = true; setRoomUrl(); renderLobby(); });
+    p.on('disconnected', () => { if (peer !== p) return; netOk = false; renderLobby(); setTimeout(keepPeer, 500); });
+    p.on('error', e => {
+      if (peer !== p) return;
+      if (e.type === 'unavailable-id') {
+        if (!codeReady) { p.destroy(); tryCode(); }   // code in use: pick another (after a reconnect, just try again later)
+      } else if (!['network', 'server-error', 'socket-error', 'socket-closed', 'disconnected'].includes(e.type)) toast('Sync error: ' + e.type);
+    });
     p.on('connection', c => {
       c.on('open', () => conns.set(c.peer, c));
       c.on('data', d => onHostMsg(c.peer, d));
       c.on('close', () => { if (peer !== p) return; conns.delete(c.peer); delete players[c.peer]; broadcastRoster(); checkEnd(); });
     });
   };
-  tryCode();
+  tryCode(want);
 }
 function onHostMsg(id, d) {
   if (d.t === 'hello') {
+    for (const [k, pl] of Object.entries(players)) if (d.pid && pl.pid === d.pid && k !== id) {
+      delete players[k]; const old = conns.get(k); conns.delete(k); try { old && old.close(); } catch {}
+    }
     players[id] = newPlayer(freeName(d.name, id), freeCol(d.col, id));
+    players[id].pid = d.pid;
     send(conns.get(id), { t: 'welcome', game });
     broadcastRoster(); snd.pop();
   } else if (d.t === 'name' && players[id]) {
@@ -997,6 +1033,30 @@ function broadcastRoster() { broadcast({ t: 'roster', players }); renderPlayers(
 function announceOut(id) { broadcast({ t: 'out', id, name: players[id].name }); if (id !== myId) rivalOut(players[id].name); renderPlayers(); }
 function rivalOut(name) { toast(name + ' is out!'); if (cur === 'play') { snd.slam(); buzz([60, 60, 60]); } }
 
+// Start (the host, or anyone unsynced): every phone switches to its camera. The round starts by itself once every camera
+// in the game has the target (unsynced: once this one has it), so nobody starts blind.
+function getReady() { broadcast({ t: 'ready' }); enterReady(); }
+let readySince = 0;
+function enterReady() {
+  game.state = 'ready'; readySince = 0; myHealth = 1; myAlive = true; myValid = false; vfx.w = 0; sigR = '';
+  resetPlayersForRound(); closeLays();
+  $('#in').classList.add('hidden'); $('#btnFinish').classList.add('hidden');
+  $('#rd').classList.remove('hidden'); $('#play').classList.add('ready');
+  $('#rdTx').textContent = 'Point your camera at the target. The round starts as soon as ' + (online ? 'everyone has it.' : 'you have it.');
+  $('#rdB').classList.toggle('hidden', isGuest());
+  renderPlayers(); paintHud(0, { min: 0, max: Infinity }, true);
+  go('play', 'iris', 1);
+}
+function readyCheck(ts) {
+  const ids = Object.keys(players), locked = ids.filter(id => (id === myId ? track.rate : players[id].rate || 0) >= 0.8).length;
+  const t = online ? locked + ' of ' + ids.length + ' have the shot' : '';
+  if ($('#rdN').textContent !== t) $('#rdN').textContent = t;
+  if (isGuest()) return;
+  const all = online ? locked === ids.length : track.rate >= 0.8;
+  if (!all) { readySince = 0; return; }
+  if (!readySince) readySince = ts;
+  if (ts - readySince > 700) hostStart();   // a solid lock for most of a second
+}
 function hostStart() {
   game.mode = hostMode; game.seed = (Math.random() * 1e9) | 0; game.grace = cfg.grace; game.targetCm = cfg.markerCm; game.photos = cfg.photos;
   game.round = (game.round || 0) + 1;
@@ -1019,25 +1079,50 @@ function checkEnd() {
 // ----- client side -----
 function joinFail(why) { const m = $('#msg'); m.textContent = why; m.classList.add('bad'); joining = false; mend(); buzz([30, 40, 30]); }
 let joining = false;
-function joinGame(code) {
+// quiet: rejoining by itself after the host dropped out, so failures just mean "try again shortly".
+function joinGame(code, quiet) {
   if (!window.Peer) { joinFail('Sync library failed to load.'); return; }
   joining = true; isHost = false; online = true; roomCode = code; codeReady = true;
   if (peer) { try { peer.destroy(); } catch {} }
-  $('#msg').textContent = 'Connecting…'; $('#msg').classList.remove('bad');
+  if (!quiet) { $('#msg').textContent = 'Connecting…'; $('#msg').classList.remove('bad'); }
   const p = peer = new Peer();
-  p.on('error', e => { if (peer !== p) return; if (joining) joinFail(e.type === 'peer-unavailable' ? 'No game with that code' : 'Sync error: ' + e.type); else toast('Sync error: ' + e.type); });
+  // A link that never opens (some networks block it) would otherwise leave "Connecting…" up for ever.
+  const giveUp = why => { if (peer !== p || !joining) return; peer = null; try { p.destroy(); } catch {} if (quiet) { joining = false; retryJoin(); } else joinFail(why); };
+  p.on('error', e => { if (peer !== p) return; if (joining) giveUp(e.type === 'peer-unavailable' ? "No game with that code. Check the host's phone is unlocked and still on the lobby." : "Couldn't connect (" + e.type + '). Try again, or switch to mobile data.'); });
+  setTimeout(() => giveUp("Couldn't reach the host's phone. Check it's unlocked and still on the lobby, or try mobile data."), 15000);
   p.on('open', id => {
     if (peer !== p) return;
     myId = id;
     const hc = hostConn = p.connect(ROOM_PREFIX + code, { reliable: true });
-    hc.on('open', () => { joining = false; players = {}; game.state = 'lobby'; send(hc, { t: 'hello', name: cfg.name, col: cfg.col }); enterLobby(); });
+    hc.on('open', () => {
+      if (peer !== p) return;
+      joining = false; players = {}; game.state = 'lobby';
+      if (rejoinCode) { rejoinCode = ''; toast('Back in!', 1500); }
+      send(hc, { t: 'hello', name: cfg.name, col: cfg.col, pid: PID }); setRoomUrl(); enterLobby();
+    });
     hc.on('data', onClientMsg);
-    hc.on('close', () => { if (hostConn !== hc) return; toast('Lost connection to the host', 5000); leaveGame(); });
+    hc.on('close', () => { if (hostConn !== hc) return; lostHost(); });
   });
 }
+// The host's phone locked or went into the background: wait in the lobby and keep trying the same room for two minutes.
+let rejoinCode = '', rejoinUntil = 0;
+function lostHost() {
+  hostConn = null;
+  if (!rejoinCode) { rejoinCode = roomCode; rejoinUntil = Date.now() + 120000; }
+  toast('Lost the host. Rejoining…', 4000);
+  backToLobby(false);
+  retryJoin();
+}
+function retryJoin() {
+  if (!rejoinCode) return;
+  if (Date.now() > rejoinUntil) { rejoinCode = ''; toast("Couldn't get back to the host", 5000); leaveGame(); return; }
+  renderLobby();
+  setTimeout(() => { if (rejoinCode && !joining) joinGame(rejoinCode, true); }, 2500);
+}
 function onClientMsg(d) {
-  if (d.t === 'welcome') { game = d.game; renderLobby(); }
+  if (d.t === 'welcome') { game = d.game; if (game.state === 'ready') enterReady(); else renderLobby(); }
   else if (d.t === 'roster') { players = d.players; const p = me(); if (p) { cfg.name = p.name; cfg.col = p.col; } renderPlayers(); }
+  else if (d.t === 'ready') enterReady();
   else if (d.t === 'start') { game = d.game; resetPlayersForRound(); beginRound(d.countdownMs); }
   else if (d.t === 'out') { if (d.id !== myId) rivalOut(d.name); }
   else if (d.t === 'end') showEnd(d);
@@ -1046,12 +1131,12 @@ function onClientMsg(d) {
   else if (d.t === 'photo') addPhoto(d);
 }
 function leaveGame() {
-  const p = peer; peer = null; hostConn = null; conns.clear(); joining = false;
+  const p = peer; peer = null; hostConn = null; conns.clear(); joining = false; rejoinCode = '';
   try { p && p.destroy(); } catch {}
   players = {}; online = false; isHost = false; game.state = 'lobby'; roomCode = '';
   stopCamera(); Object.assign(track, { seen: false, ell: null, hist: [], rate: 0, dist: null }); heardSeen = false;
   if (track.debug) { track.debug = false; $('#dbg').classList.add('hidden'); }
-  try { history.replaceState(null, '', location.pathname); } catch {}
+  setRoomUrl(); $('#rd').classList.add('hidden'); $('#play').classList.remove('ready');
   closeLays(); go('home', 'slab', -1);
 }
 
@@ -1074,7 +1159,7 @@ let soundOk = false;
 function renderLobby() {
   const un = !online, host = !isGuest(), m = MODE[host ? hostMode : game.mode] || MODE.classic, n = Object.keys(players).length;
   $('#cb').classList.toggle('un', un);
-  $('#cl').textContent = un ? 'No connection' : 'Room code · tap to share';
+  $('#cl').textContent = un ? 'No connection' : isHost && codeReady && !netOk ? "Reconnecting… friends can't join yet" : rejoinCode ? 'Lost the host · rejoining…' : 'Room code · tap to share';
   $('#code').textContent = un ? 'Unsynced' : codeReady ? roomCode : '····';
   $('#shr').classList.toggle('hidden', un);
   $('#un').classList.toggle('hidden', !un);
@@ -1084,10 +1169,10 @@ function renderLobby() {
   const photos = host ? cfg.photos : game.photos;
   $('#stP').classList.toggle('ok', !!photos); $('#stP').classList.toggle('no', !photos);
   $('#stS').classList.toggle('ok', soundOk);
-  const ready = Object.values(players).filter(p => (p.rate || 0) >= 0.8).length, st = $('#tSt');
+  const st = $('#tSt');
   st.classList.toggle('off', !host);
   setTk('tSt', host ? 'Start round' : 'Waiting for host',
-    un ? 'Everyone taps together' : host ? (n < 2 ? 'Or wait for friends to join' : ready + ' of ' + n + ' can see the target') : ((players.host && players.host.name) || 'The host') + ' starts the round');
+    un ? 'Everyone taps together' : host ? (n < 2 ? 'Or wait for friends to join' : 'Then everyone aims at the target') : ((players.host && players.host.name) || 'The host') + ' starts the round');
   // settings sheet: joined players see the host's values on the same controls, locked
   $('#hostSettings').classList.toggle('readonly', !host);
   $('#hostOnly').classList.toggle('hidden', host);
@@ -1109,6 +1194,7 @@ function camChip() {
 const INTRO_MS = 2500;
 function beginRound(countdownMs) {
   game.state = 'countdown'; startAt = performance.now() + countdownMs;
+  $('#rd').classList.add('hidden'); $('#play').classList.remove('ready');
   myHealth = 1; myAlive = true; lastPhase = -1; wasWarning = false; introPhase = 0; pulseAt = 0;
   myPhotos = []; roundPhotos = []; shots = 0; nextShot = 0; sigR = '';
   closeLays();
@@ -1142,6 +1228,7 @@ function showEnd(d) {
 }
 function backToLobby(notify) {
   game.state = 'lobby'; resetPlayersForRound(); myAlive = true; myHealth = 1; heardSeen = false; sigL = '';
+  $('#rd').classList.add('hidden'); $('#play').classList.remove('ready');
   if (notify) { broadcast({ t: 'lobby' }); broadcastRoster(); }
   stopEnd(); closeLays(); renderLobby(); renderPlayers();
   go('lobby', 'slab', -1);
@@ -1236,6 +1323,7 @@ function loop(ts) {
   if (cur === 'lobby') { if (game.state === 'lobby') seenSound(); if (camOpen) drawCamCheck(); publish(ts); return; }
 
   let band = { min: 0, max: Infinity }, t = 0;
+  if (game.state === 'ready') { seenSound(); readyCheck(ts); }
   if (game.state === 'countdown') {
     const rem = startAt - ts, ph = rem > 1800 ? 0 : rem > 900 ? 1 : 2;
     if (ph !== introPhase) {
@@ -1707,14 +1795,10 @@ $('#btnCalib').onclick = () => {
 };
 // tapping the dimmed background closes any sheet
 document.querySelectorAll('#lobby .lay .dm, #dk .dm').forEach(d => d.onclick = () => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); closeLays(); fitStage(true); });
-// start: a bad camera angle should be fixed before the round, not discovered as an unfair "out"
-bind('tSt', hostStart, () => {
-  if (isGuest()) return false;
-  const weak = Object.values(players).filter(p => (p.rate || 0) < 0.8).map(p => p.name);
-  if (!online || !weak.length) return true;
-  ask(weak.join(', ') + " can't see the target reliably yet.").then(ok => { if (ok) { tear($('#tSt')); setTimeout(hostStart, 190); } });
-  return false;
-});
+// start: everyone gets their camera on the target first, so a bad angle is fixed before the round, not discovered as an unfair "out"
+bind('tSt', getReady, () => !isGuest());
+$('#btnRdBack').onclick = () => { if (!isGuest() && game.state === 'ready') backToLobby(true); };
+holdBtn($('#btnRdGo'), () => { if (!isGuest() && game.state === 'ready') hostStart(); });
 
 // ----- round and after -----
 // With nobody else connected the phone can't tell when the round is over, so the last one standing ends it by hand.
@@ -1735,6 +1819,7 @@ drawLogo(); try { document.fonts.ready.then(() => { drawLogo(); fitAll(); }); } 
 requestAnimationFrame(loop);
 const qs = new URLSearchParams(location.search), qRoom = qs.get('room');
 if (qs.has('target')) showMarker('now');   // shared target link: open on the target
+else if (qRoom && (() => { try { return sessionStorage.getItem('sl_hosting') === qRoom; } catch { return false; } })()) hostGame(true, qRoom);   // the host reloaded: open the same room again
 else if (qRoom) { $('#joinCode').value = qRoom.toUpperCase().slice(0, 4); openJoin(); }   // invite link: the code is already filled in
 </script>
 </body>

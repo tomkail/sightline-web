@@ -52,6 +52,8 @@ Keep these when changing detection or timing.
 - One static file, `index.html`. No build step, no server code. Pushing to `main` deploys to GitHub Pages in about a minute.
 - Custom bullseye detector in plain JavaScript: adaptive threshold, connected components, then "ring with a dot at its centre". Runs on a 640 px frame.
 - Sync is peer-to-peer through PeerJS. The host owns the roster, the start, eliminations and the winner; each phone does its own tracking.
+- Phones drop their link to the PeerJS server whenever the browser goes into the background. The host reconnects on the same code, the room code sits in the address bar (so that link is the invite), and players who lose the host rejoin by themselves for up to two minutes.
+- Each round opens on a get-ready camera view and starts by itself once every phone has the target (unsynced: once this phone has it); the host can hold to start anyway.
 - Sound is Web Audio. Vibration is used where it exists (Android; not iPhone Safari).
 - Settings are kept in `localStorage` under the `sl_` prefix.
 
