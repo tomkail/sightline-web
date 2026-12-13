@@ -81,6 +81,9 @@
   .lay.on { display:block; }
   .dm { position:absolute; inset:0; background:rgba(26,16,51,.62); }
   .lk { position:relative; margin:14px 28px 18px; background:#fffdf5; border:3px solid var(--ink); box-shadow:5px 6px 0 var(--ink); padding:16px 12px 14px; rotate:-2deg; text-align:center; flex:none; }
+  #qr { width:200px; height:200px; margin:0 auto 8px; background:#fff; }
+  #qr svg { display:block; width:100%; height:100%; }
+  #qrC { display:block; font:italic 900 40px/1 var(--hf); letter-spacing:.12em; }
   .lk h4 { margin:0 0 2px; font:400 22px/1.1 'Permanent Marker',cursive; }
   .lk p { margin:0 0 10px; font-size:12.5px; font-weight:600; line-height:1.3; text-wrap:pretty; }
   .lk p.bad { color:#b3104d; font-weight:800; }
@@ -310,6 +313,10 @@
     <h3 class="hd">Camera check</h3><div class="deckbox"><div class="pc" id="cc"><i class="tape"></i>
       <div class="pic" id="camPic"><canvas id="homeCam"></canvas><span class="pill" id="camStatus">Starting camera…</span><button class="mini sm hidden" id="btnCam">Allow camera</button></div>
       <b>Point at the target</b><small id="camHelp"></small></div></div><div class="grow"></div><div class="grow"></div></div></div>
+  <div class="lay" id="qo"><div class="dm"></div><div class="stage"><div class="grow"></div>
+    <h3 class="hd">Scan to join</h3>
+    <div class="lk"><div id="qr"></div><b id="qrC"></b><p style="margin:4px 0 0">Point a phone's camera at this, or type the code in Join game.</p></div>
+    <div id="qb"></div><div class="grow"></div></div></div>
   <div class="lay" id="lo"><div class="dm"></div><div class="stage"><div style="height:44px;flex:none"></div>
     <h3 class="hd">Your look</h3><div class="lk"><div class="av rdy" id="lkA"><span class="eye"><i></i></span><span class="eye"><i></i></span></div>
       <div style="display:flex;gap:10px;justify-content:center;align-items:center;margin:14px 0"><input id="nm" maxlength="8" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="Your name"><button class="mini sm" id="dice" aria-label="Random name"></button></div>
@@ -417,6 +424,7 @@
   <div class="grow"></div><div class="grow"></div></div></div>
 
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://unpkg.com/qrcode-generator@1.4.4/qrcode.js"></script>
 <script>
 "use strict";
 // ---------- basics ----------
@@ -459,6 +467,7 @@ const ICONS = {
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   ticket: '<path d="M4 7h16v3a2 2 0 0 0 0 4v3H4v-3a2 2 0 0 0 0-4z"/><path d="M14 7v2m0 2.5v1m0 2.5v2"/>',
   nowifi: '<path d="M3 9a14 14 0 0 1 18 0M6.5 12.5a9 9 0 0 1 11 0M9.5 16a4.5 4.5 0 0 1 5 0M4 4l16 16"/>',
+  qr: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z"/><path d="M14 14h2v2h-2zM18 14h2M14 18v2M18 18h2v2"/>',
   share: '<circle cx="6" cy="12" r="2.5"/><circle cx="17" cy="6" r="2.5"/><circle cx="17" cy="18" r="2.5"/><path d="M8.2 10.8l6.6-3.6M8.2 13.2l6.6 3.6"/>',
   crown: '<path d="M4 18h16l1-10-5 4-4-7-4 7-5-4z"/>',
   pencil: '<path d="M5 19l1-4L16 5l3 3L9 18z"/>',
@@ -617,13 +626,15 @@ function stopCamera() { if (stream) stream.getTracks().forEach(t => t.stop()); s
 // Finds a dark, closed ring with a dark dot at its centre. Hand-drawn with a marker pen is fine.
 // Pipeline: grayscale -> adaptive threshold (big window so solid dots stay solid) -> connected
 // components -> keep a component whose centre is a hole and that has a dot sitting in that hole.
+// If that fails, a second look for worn targets (detectWorn) starts from the dot and checks rays outward.
 const DET_LONG = 640;
-let gray, integ, mask, labels, stack, lastComps = [], lastHit = null;
+let gray, integ, mask, mask2, labels, stack, lastHit = null;
 function detectBullseye(img, w, h) {
   const n = w * h, d = img.data, W1 = w + 1;
   if (!gray || gray.length !== n) {
     gray = new Uint8Array(n); integ = new Float64Array(W1 * (h + 1));
     mask = new Uint8Array(n); labels = new Int32Array(n); stack = new Int32Array(n);
+    mask2 = new Uint8Array(n);
   }
   for (let i = 0, j = 0; i < n; i++, j += 4) gray[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
   for (let y = 0; y < h; y++) {
@@ -638,30 +649,10 @@ function detectBullseye(img, w, h) {
       const mean = (integ[y1 * W1 + x1] - integ[y0 * W1 + x1] - integ[y1 * W1 + x0] + integ[y0 * W1 + x0]) / ((x1 - x0) * (y1 - y0));
       const g = gray[y * w + x];
       mask[y * w + x] = (g < mean * 0.75 && g < mean - 12) ? 1 : 0;
+      mask2[y * w + x] = (g < mean * 0.85 && g < mean - 8) ? 1 : 0;   // looser, for faded or rubbed ink
     }
   }
-  labels.fill(0);
-  const comps = [];
-  for (let i = 0; i < n; i++) {
-    if (!mask[i] || labels[i]) continue;
-    const id = comps.length + 1;
-    let sp = 0; stack[sp++] = i; labels[i] = id;
-    let area = 0, sx = 0, sy = 0, minx = w, maxx = 0, miny = h, maxy = 0;
-    while (sp) {
-      const p = stack[--sp], px = p % w, py = (p - px) / w;
-      area++; sx += px; sy += py;
-      if (px < minx) minx = px; if (px > maxx) maxx = px; if (py < miny) miny = py; if (py > maxy) maxy = py;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = py + dy; if (yy < 0 || yy >= h) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = px + dx; if (xx < 0 || xx >= w) continue;
-          const q = yy * w + xx;
-          if (mask[q] && !labels[q]) { labels[q] = id; stack[sp++] = q; }
-        }
-      }
-    }
-    comps.push({ id, area, cx: sx / area, cy: sy / area, minx, maxx, miny, maxy, bw: maxx - minx + 1, bh: maxy - miny + 1 });
-  }
+  const comps = components(mask, w, h);
   const dots = comps.filter(c => c.area >= 4);
   let best = null;
   for (const R of comps) {
@@ -682,8 +673,106 @@ function detectBullseye(img, w, h) {
     }
     if (dot && (!best || big > best.big)) best = Object.assign({}, R, { big, dot });
   }
-  lastComps = comps; lastHit = best;
+  if (!best) best = detectWorn(w, h);
+  lastHit = best;
   return best;
+}
+// Connected dark regions of a mask, with their size, box and second moments (for the dot's shape).
+function components(m, w, h) {
+  labels.fill(0);
+  const comps = [], n = w * h;
+  for (let i = 0; i < n; i++) {
+    if (!m[i] || labels[i]) continue;
+    const id = comps.length + 1;
+    let sp = 0; stack[sp++] = i; labels[i] = id;
+    let area = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, minx = w, maxx = 0, miny = h, maxy = 0;
+    while (sp) {
+      const p = stack[--sp], px = p % w, py = (p - px) / w;
+      area++; sx += px; sy += py; sxx += px * px; syy += py * py; sxy += px * py;
+      if (px < minx) minx = px; if (px > maxx) maxx = px; if (py < miny) miny = py; if (py > maxy) maxy = py;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = py + dy; if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = px + dx; if (xx < 0 || xx >= w) continue;
+          const q = yy * w + xx;
+          if (m[q] && !labels[q]) { labels[q] = id; stack[sp++] = q; }
+        }
+      }
+    }
+    comps.push({ id, area, cx: sx / area, cy: sy / area, sx, sy, sxx, syy, sxy, minx, maxx, miny, maxy, bw: maxx - minx + 1, bh: maxy - miny + 1 });
+  }
+  return comps;
+}
+
+// ----- second look, for a scuffed, creased or faded target -----
+// Scuffs rub ink off and split the ring into pieces, so the first pass can't find one closed loop. Here: a looser
+// threshold, then from each dot-shaped blob look along 48 rays for a white gap followed by
+// a dark band. The rays must agree on the band's size relative to the dot, and at least 60% of them must find it,
+// so a target that is half covered by a hand still doesn't count.
+const RAYS = 48, RAY_C = [], RAY_S = [];
+for (let k = 0; k < RAYS; k++) { RAY_C.push(Math.cos(k * 2 * Math.PI / RAYS)); RAY_S.push(Math.sin(k * 2 * Math.PI / RAYS)); }
+function mergeComps(a, b) {
+  const m = { id: a.id, area: a.area + b.area, sx: a.sx + b.sx, sy: a.sy + b.sy, sxx: a.sxx + b.sxx, syy: a.syy + b.syy, sxy: a.sxy + b.sxy,
+    minx: Math.min(a.minx, b.minx), maxx: Math.max(a.maxx, b.maxx), miny: Math.min(a.miny, b.miny), maxy: Math.max(a.maxy, b.maxy) };
+  m.cx = m.sx / m.area; m.cy = m.sy / m.area; m.bw = m.maxx - m.minx + 1; m.bh = m.maxy - m.miny + 1;
+  return m;
+}
+function detectWorn(w, h) {
+  const comps = components(mask2, w, h), cands = [];
+  for (const D of comps) {
+    if (D.area < 10 || D.minx <= 1 || D.miny <= 1 || D.maxx >= w - 2 || D.maxy >= h - 2) continue;
+    const big = Math.max(D.bw, D.bh), small = Math.min(D.bw, D.bh);
+    if (small / big < 0.25 || D.area / (Math.PI / 4 * D.bw * D.bh) < 0.55) continue;   // dot-shaped: a filled, roundish blob
+    cands.push(D);
+  }
+  cands.sort((a, b) => b.area - a.area);
+  let best = null;
+  for (const D of cands.slice(0, 40)) {
+    // a scuff through the dot can split it; also try it joined with the small pieces right next to it
+    const pad = Math.max(D.bw, D.bh) * 0.35;
+    const bits = comps.filter(c => c !== D && c.area <= D.area * 1.5 && c.minx >= D.minx - pad && c.maxx <= D.maxx + pad && c.miny >= D.miny - pad && c.maxy <= D.maxy + pad);
+    for (const T of bits.length ? [D, bits.reduce(mergeComps, D)] : [D]) {
+      const hit = raysFrom(T, w, h);
+      if (hit && (!best || hit.big > best.big)) best = hit;
+    }
+  }
+  return best;
+}
+function median(a) { const b = a.slice().sort((x, y) => x - y); return b[b.length >> 1]; }
+function raysFrom(D, w, h) {
+  const m = mask2, n = D.area, cx = D.sx / n, cy = D.sy / n;
+  // the dot's shape from its second moments (an ellipse when seen at an angle); radius along a ray = 2 / sqrt(u' C^-1 u)
+  const cxx = D.sxx / n - cx * cx + 1 / 12, cyy = D.syy / n - cy * cy + 1 / 12, cxy = D.sxy / n - cx * cy;
+  const det = cxx * cyy - cxy * cxy; if (det <= 0) return null;
+  const ixx = cyy / det, iyy = cxx / det, ixy = -cxy / det;
+  const r1s = [], r2s = [], ends = [];
+  let fails = 0;
+  for (let k = 0; k < RAYS; k++) {
+    const ux = RAY_C[k], uy = RAY_S[k], rd = 2 / Math.sqrt(ux * ux * ixx + 2 * ux * uy * ixy + uy * uy * iyy);
+    const st = Math.max(0.5, rd / 12), tMax = rd * 5.5;
+    let phase = 0, dark = 0, white = 0, r1 = 0, r2 = 0;
+    for (let t = rd * 1.1; t <= tMax; t += st) {
+      const x = Math.round(cx + ux * t), y = Math.round(cy + uy * t);
+      if (x < 0 || y < 0 || x >= w || y >= h) break;   // ray leaves the frame: no ring this way
+      const v = m[y * w + x];
+      if (phase === 0) { if (v) { if (++dark >= 2) { r1 = t - st; phase = 1; } } else dark = 0; }
+      else if (!v) { if (++white >= 2) { r2 = t - 2 * st; break; } } else white = 0;
+    }
+    const a1 = r1 / rd, a2 = r2 / rd;
+    if (r2 && a1 >= 1.3 && a1 <= 4.5 && a2 >= 1.8 && a2 <= 5.5 && a2 - a1 >= 0.2) { r1s.push(a1); r2s.push(a2); ends.push([cx + ux * r2, cy + uy * r2]); }
+    else if (++fails > RAYS * 0.4) return null;
+  }
+  // the band must sit at the same size (relative to the dot) all the way round
+  const m1 = median(r1s), m2 = median(r2s);
+  if (m2 - m1 < 0.25) return null;
+  const pts = ends.filter((p, i) => Math.abs(r1s[i] - m1) <= 0.18 * m1 && Math.abs(r2s[i] - m2) <= 0.15 * m2);
+  if (pts.length < RAYS * 0.6) return null;
+  let minx = w, maxx = 0, miny = h, maxy = 0, mx = 0, my = 0;
+  for (const [x, y] of pts) { minx = Math.min(minx, x); maxx = Math.max(maxx, x); miny = Math.min(miny, y); maxy = Math.max(maxy, y); mx += x; my += y; }
+  const bw = maxx - minx + 1, bh = maxy - miny + 1, big = Math.max(bw, bh);
+  if (Math.min(bw, bh) / big < 0.22 || big < 14) return null;
+  if (Math.hypot(mx / pts.length - cx, my / pts.length - cy) > big * 0.12) return null;   // the ring is centred on the dot
+  return { id: -1, cx, cy, bw, bh, big, dot: { id: D.id }, pts, worn: true };
 }
 
 function trackFrame() {
@@ -722,6 +811,7 @@ function drawDebug(w, h) {
     o[j + 3] = 255;
   }
   ctx.putImageData(im, 0, 0);
+  if (lastHit && lastHit.pts) { ctx.fillStyle = '#35d07f'; for (const [x, y] of lastHit.pts) ctx.fillRect(x - 2, y - 2, 4, 4); }
 }
 // Play screen: green brackets hug the target; with no shot they spring wide, turn pink and shake.
 const vfx = { x: 0, y: 0, w: 0, h: 0 };
@@ -944,6 +1034,155 @@ function targetCm() { return (!isHost && online && game.targetCm) || cfg.markerC
 function resetPlayersForRound() { for (const p of Object.values(players)) Object.assign(p, { alive: true, health: 1, outAt: null }); }
 function newPlayer(name, col) { return { name, col, alive: game.state !== 'playing' && game.state !== 'countdown', health: 1, seen: false, dist: null, rate: 0 }; }
 
+// ----- relay: a tiny MQTT 3.1.1 client over WebSocket, for phones that can't open a direct link -----
+// Only what the game needs: connect, subscribe, publish at QoS 0, keep-alive.
+const RELAY_BROKERS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt'];
+function mqttStr(s) { const b = new TextEncoder().encode(s); return [b.length >> 8, b.length & 255, ...b]; }
+function mqttPacket(type, body) {
+  const len = []; let n = body.length;
+  do { let d = n % 128; n = Math.floor(n / 128); if (n) d |= 128; len.push(d); } while (n);
+  const out = new Uint8Array(1 + len.length + body.length);
+  out[0] = type; out.set(len, 1); out.set(body, 1 + len.length);
+  return out;
+}
+function mqttConnect(url, onMsg) {
+  return new Promise((resolve, reject) => {
+    let ws;
+    try { ws = new WebSocket(url, 'mqtt'); } catch (e) { reject(e); return; }
+    ws.binaryType = 'arraybuffer';
+    let buf = new Uint8Array(0), pid = 1, ping = 0, ready = false;
+    const client = {
+      url, closed: false, onclose: null,
+      sub(topic) { const id = (pid++ % 65535) + 1; ws.send(mqttPacket(0x82, [id >> 8, id & 255, ...mqttStr(topic), 0])); },
+      pub(topic, payload) {
+        if (ws.readyState !== 1) return;
+        const t = mqttStr(topic), body = new Uint8Array(t.length + payload.length);
+        body.set(t); body.set(payload, t.length); ws.send(mqttPacket(0x30, body));
+      },
+      close() { client.closed = true; clearInterval(ping); try { ws.close(); } catch {} }
+    };
+    const fail = setTimeout(() => { if (!ready) { try { ws.close(); } catch {} reject(new Error('timeout')); } }, 6000);
+    ws.onopen = () => {
+      const id = 'sl' + Math.random().toString(36).slice(2, 12);
+      ws.send(mqttPacket(0x10, [...mqttStr('MQTT'), 4, 2, 0, 60, ...mqttStr(id)]));   // clean session, 60 s keep-alive
+    };
+    ws.onmessage = e => {
+      const add = new Uint8Array(e.data), nb = new Uint8Array(buf.length + add.length);
+      nb.set(buf); nb.set(add, buf.length); buf = nb;
+      for (;;) {
+        let i = 1, mul = 1, len = 0, d;
+        do { if (i >= buf.length) return; d = buf[i++]; len += (d & 127) * mul; mul *= 128; } while (d & 128);
+        if (buf.length < i + len) return;
+        const type = buf[0] >> 4, body = buf.subarray(i, i + len);
+        buf = buf.slice(i + len);
+        if (type === 2) {   // CONNACK
+          if (body[1] !== 0) { reject(new Error('refused ' + body[1])); return; }
+          ready = true; clearTimeout(fail);
+          ping = setInterval(() => { if (ws.readyState === 1) ws.send(new Uint8Array([0xc0, 0])); }, 25000);
+          resolve(client);
+        } else if (type === 3) {   // PUBLISH (QoS 0: no packet id)
+          const tl = (body[0] << 8) | body[1], topic = new TextDecoder().decode(body.subarray(2, 2 + tl));
+          onMsg(topic, body.slice(2 + tl));   // subscribed at QoS 0, so there is no packet id
+        }
+      }
+    };
+    ws.onerror = () => { if (!ready) { clearTimeout(fail); reject(new Error('socket')); } };
+    ws.onclose = () => { clearInterval(ping); if (!ready) { clearTimeout(fail); reject(new Error('closed')); } else if (!client.closed) { client.closed = true; client.onclose && client.onclose(); } };
+  });
+}
+
+// Phones usually can't open a direct link to each other on mobile data or on Wi-Fi that keeps devices apart, and
+// PeerJS's free fallback relay no longer exists. So the host also listens on public message brokers, and a joiner whose
+// direct link doesn't open goes through one. Topics are a hash of the room code and messages are encrypted with a key
+// made from it, which keeps casual eyes out (the code is short, so this isn't strong security). Photos never use it.
+const relayKeys = {};
+function relayKey(code) {
+  return relayKeys[code] = relayKeys[code] || (async () => {
+    const enc = new TextEncoder(), base = await crypto.subtle.importKey('raw', enc.encode(code), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: enc.encode('sightline-relay-v1'), iterations: 20000, hash: 'SHA-256' },
+      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  })();
+}
+async function relayTopic(code) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('sightline-topic/' + code)));
+  return 'sightline-v2/' + Array.from(h.slice(0, 8), b => b.toString(16).padStart(2, '0')).join('');
+}
+// One link to someone through the relay. Looks like a PeerJS connection (open, send, on, close) so the game code can use either.
+class RelayConn {
+  constructor(link, id) { this.link = link; this.peer = id; this.open = true; this.relay = true; this.h = {}; this.heard = Date.now(); this.q = null; }
+  on(ev, fn) { this.h[ev] = fn; }
+  emit(ev, x) { if (this.h[ev]) this.h[ev](x); }
+  send(m) {
+    if (!this.open || m.t === 'photo') return;
+    // live state goes out at most 4 times a second, newest only, to stay polite to a free broker
+    if (m.t === 'state' || m.t === 'roster') {
+      const first = !this.q; this.q = m;
+      if (first) setTimeout(() => { const x = this.q; this.q = null; if (this.open) this.link.publish(this.peer, x); }, 250);
+      return;
+    }
+    this.link.publish(this.peer, m);
+  }
+  got(m) { this.heard = Date.now(); if (m.t === '_p') return; if (m.t === '_bye') this.lost(); else this.emit('data', m); }
+  lost() { if (!this.open) return; this.open = false; this.link.drop(this); this.emit('close'); }
+  close() { if (!this.open) return; this.link.publish(this.peer, { t: '_bye' }); this.lost(); }
+}
+// This phone's presence on the relay: its inbox, the brokers it is connected to, and a RelayConn per person it talks to.
+class RelayLink {
+  constructor(code, me) { this.code = code; this.me = me; this.clients = []; this.conns = new Map(); this.onNew = null; this.closed = false; this.out = Promise.resolve(); this.rx = Promise.resolve(); }
+  inbox(id) { return this.base + (id === 'host' ? '/h' : '/c/' + id); }
+  // all = the host listens on every broker; a joiner needs just one
+  async start(all) {
+    this.key = await relayKey(this.code); this.base = await relayTopic(this.code);
+    if (all) {
+      await new Promise(res => { let left = RELAY_BROKERS.length; RELAY_BROKERS.forEach(u => this.add(u).then(res, () => { this.retry(u); if (!--left) res(); })); });
+    } else {
+      for (const u of RELAY_BROKERS) { try { await this.add(u); break; } catch {} }
+    }
+    if (!this.clients.length) throw new Error('no relay');
+    this.tick = setInterval(() => this.beat(), 2000);
+    return this;
+  }
+  async add(url) {
+    const c = await mqttConnect(url, (topic, data) => this.recv(data));
+    if (this.closed) { c.close(); return; }
+    c.sub(this.inbox(this.me)); this.clients.push(c);
+    c.onclose = () => { this.clients = this.clients.filter(x => x !== c); this.retry(url); };
+  }
+  retry(url) { if (!this.closed) setTimeout(() => { if (!this.closed) this.add(url).catch(() => this.retry(url)); }, 3000); }
+  publish(to, m) {
+    this.out = this.out.then(async () => {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.key, new TextEncoder().encode(JSON.stringify({ f: this.me, m }))));
+      const b = new Uint8Array(12 + ct.length); b.set(iv); b.set(ct, 12);
+      for (const c of this.clients) c.pub(this.inbox(to), b);
+    }).catch(() => {});
+  }
+  recv(data) {
+    this.rx = this.rx.then(async () => {
+      if (this.closed || data.length < 13) return;
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.slice(0, 12) }, this.key, data.slice(12));
+      const { f, m } = JSON.parse(new TextDecoder().decode(pt));
+      if (!f || f === this.me || !m) return;
+      let c = this.conns.get(f);
+      if (!c) { if (!this.onNew || m.t === '_bye' || m.t === '_p') return; c = this.conn(f); this.onNew(c); }
+      c.got(m);
+    }).catch(() => {});
+  }
+  conn(id) { const c = new RelayConn(this, id); this.conns.set(id, c); return c; }
+  drop(c) { if (this.conns.get(c.peer) === c) this.conns.delete(c.peer); }
+  // keep-alive both ways; 12 s of silence counts as gone (a locked phone, a dropped network)
+  beat() { const now = Date.now(); for (const c of [...this.conns.values()]) { this.publish(c.peer, { t: '_p' }); if (now - c.heard > 12000) c.lost(); } }
+  close() {
+    if (this.closed) return;
+    for (const c of [...this.conns.values()]) c.close();
+    this.closed = true; clearInterval(this.tick);
+    this.out.then(() => this.clients.forEach(c => c.close()));
+  }
+}
+let relayLink = null;
+function dropRelay() { if (relayLink) { relayLink.close(); relayLink = null; } }
+function relayUp() { return !!(relayLink && relayLink.clients.length); }
+
 // ----- host side -----
 // The room code goes in the address bar, so the link there is the invite (and survives a reload).
 function setRoomUrl() {
@@ -961,7 +1200,7 @@ function keepPeer() {
 setInterval(keepPeer, 3000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) keepPeer(); });
 function hostGame(withSync, want) {
-  isHost = true; online = withSync; myId = 'host'; roomCode = ''; codeReady = false; netOk = true;
+  isHost = true; online = withSync; myId = 'host'; roomCode = ''; codeReady = false; netOk = true; dropRelay();
   hostMode = withSync ? (MODE[store.get('mode', 'classic')] ? store.get('mode', 'classic') : 'classic') : 'classic';
   game = { state: 'lobby', mode: hostMode, seed: 1, grace: cfg.grace, targetCm: cfg.markerCm, photos: cfg.photos, round: 0 };
   players = { host: newPlayer(cfg.name, cfg.col) };
@@ -971,7 +1210,9 @@ function hostGame(withSync, want) {
   const tryCode = first => {
     roomCode = first || Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.random() * 24 | 0]).join('');
     const p = peer = new Peer(ROOM_PREFIX + roomCode);
-    p.on('open', () => { if (peer !== p) return; codeReady = true; netOk = true; setRoomUrl(); renderLobby(); });
+    p.on('open', () => { if (peer !== p) return; codeReady = true; netOk = true; setRoomUrl(); hostRelay(); renderLobby(); });
+    // matchmaking server unreachable: keep this code and rely on the relay alone
+    setTimeout(() => { if (peer === p && !codeReady) { codeReady = true; netOk = false; setRoomUrl(); hostRelay(); renderLobby(); } }, 6000);
     p.on('disconnected', () => { if (peer !== p) return; netOk = false; renderLobby(); setTimeout(keepPeer, 500); });
     p.on('error', e => {
       if (peer !== p) return;
@@ -986,6 +1227,17 @@ function hostGame(withSync, want) {
     });
   };
   tryCode(want);
+}
+function hostRelay() {
+  if (relayLink && relayLink.code === roomCode) return;
+  dropRelay();
+  const rl = relayLink = new RelayLink(roomCode, 'host');
+  rl.onNew = c => {
+    conns.set(c.peer, c);
+    c.on('data', d => onHostMsg(c.peer, d));
+    c.on('close', () => { if (conns.get(c.peer) !== c) return; conns.delete(c.peer); delete players[c.peer]; broadcastRoster(); checkEnd(); });
+  };
+  rl.start(true).then(() => { if (relayLink === rl) renderLobby(); }, () => { if (relayLink === rl) { relayLink = null; setTimeout(() => { if (isHost && online && !relayLink) hostRelay(); }, 5000); } });
 }
 function onHostMsg(id, d) {
   if (d.t === 'hello') {
@@ -1081,29 +1333,62 @@ function joinFail(why) { const m = $('#msg'); m.textContent = why; m.classList.a
 let joining = false;
 // quiet: rejoining by itself after the host dropped out, so failures just mean "try again shortly".
 function joinGame(code, quiet) {
-  if (!window.Peer) { joinFail('Sync library failed to load.'); return; }
   joining = true; isHost = false; online = true; roomCode = code; codeReady = true;
-  if (peer) { try { peer.destroy(); } catch {} }
+  if (peer) { try { peer.destroy(); } catch {} peer = null; }
+  dropRelay();
   if (!quiet) { $('#msg').textContent = 'Connecting…'; $('#msg').classList.remove('bad'); }
-  const p = peer = new Peer();
+  const at = joinAttempt = {};
+  let linked = false, noRoom = false, rl = null;
+  const live = () => joinAttempt === at && !linked;
+  const p = window.Peer ? (peer = new Peer()) : null;
+  const giveUp = why => {
+    if (!live() || !joining) return;
+    joinAttempt = null; if (peer === p) peer = null;
+    try { p && p.destroy(); } catch {}
+    if (rl && relayLink === rl) dropRelay();
+    if (quiet) { joining = false; retryJoin(); } else joinFail(why);
+  };
+  const noGame = "No game with that code. Check the host's phone is unlocked and still on the lobby.";
   // A link that never opens (some networks block it) would otherwise leave "Connecting…" up for ever.
-  const giveUp = why => { if (peer !== p || !joining) return; peer = null; try { p.destroy(); } catch {} if (quiet) { joining = false; retryJoin(); } else joinFail(why); };
-  p.on('error', e => { if (peer !== p) return; if (joining) giveUp(e.type === 'peer-unavailable' ? "No game with that code. Check the host's phone is unlocked and still on the lobby." : "Couldn't connect (" + e.type + '). Try again, or switch to mobile data.'); });
-  setTimeout(() => giveUp("Couldn't reach the host's phone. Check it's unlocked and still on the lobby, or try mobile data."), 15000);
-  p.on('open', id => {
-    if (peer !== p) return;
-    myId = id;
-    const hc = hostConn = p.connect(ROOM_PREFIX + code, { reliable: true });
-    hc.on('open', () => {
-      if (peer !== p) return;
-      joining = false; players = {}; game.state = 'lobby';
-      if (rejoinCode) { rejoinCode = ''; toast('Back in!', 1500); }
-      send(hc, { t: 'hello', name: cfg.name, col: cfg.col, pid: PID }); setRoomUrl(); enterLobby();
-    });
-    hc.on('data', onClientMsg);
-    hc.on('close', () => { if (hostConn !== hc) return; lostHost(); });
+  setTimeout(() => giveUp(noRoom ? noGame : "Couldn't reach the host's phone. Check it's unlocked and still on the lobby."), 15000);
+  const link = (hc, via) => {
+    if (!live()) { try { hc.close(); } catch {} return; }
+    linked = true; hostConn = hc;
+    if (via === 'relay') { myId = rl.me; if (peer === p) peer = null; try { p && p.destroy(); } catch {} }
+    else { myId = p.id; if (rl && relayLink === rl) dropRelay(); }
+    joining = false; players = {}; game.state = 'lobby';
+    if (rejoinCode) { rejoinCode = ''; toast('Back in!', 1500); }
+    if (via === 'p2p') send(hc, { t: 'hello', name: cfg.name, col: cfg.col, pid: PID });
+    setRoomUrl(); enterLobby();
+  };
+  const tryRelay = async () => {
+    if (rl || !live()) return;
+    rl = relayLink = new RelayLink(code, 'r' + PID + Math.random().toString(36).slice(2, 6));
+    try { await rl.start(false); } catch { return; }
+    if (!live() || relayLink !== rl) return;
+    const rc = rl.conn('host');
+    rc.on('data', d => { if (!linked) link(rc, 'relay'); if (hostConn === rc) onClientMsg(d); });
+    rc.on('close', () => { if (hostConn === rc) lostHost(); });
+    // no handshake on the relay: say hello until the host answers
+    const hello = () => { if (live() && rc.open) { rc.send({ t: 'hello', name: cfg.name, col: cfg.col, pid: PID }); setTimeout(hello, 1500); } };
+    hello();
+  };
+  setTimeout(tryRelay, 4000);
+  if (!p) { tryRelay(); return; }
+  p.on('error', e => {
+    if (peer !== p || !live()) return;
+    if (e.type === 'peer-unavailable') { noRoom = true; setTimeout(() => giveUp(noGame), 6000); }   // the relay gets a few seconds to find the host
+    tryRelay();
+  });
+  p.on('open', () => {
+    if (peer !== p || !live()) return;
+    const hc = p.connect(ROOM_PREFIX + code, { reliable: true });
+    hc.on('open', () => link(hc, 'p2p'));
+    hc.on('data', d => { if (hostConn === hc) onClientMsg(d); });
+    hc.on('close', () => { if (hostConn === hc) lostHost(); });
   });
 }
+let joinAttempt = null;
 // The host's phone locked or went into the background: wait in the lobby and keep trying the same room for two minutes.
 let rejoinCode = '', rejoinUntil = 0;
 function lostHost() {
@@ -1131,7 +1416,7 @@ function onClientMsg(d) {
   else if (d.t === 'photo') addPhoto(d);
 }
 function leaveGame() {
-  const p = peer; peer = null; hostConn = null; conns.clear(); joining = false; rejoinCode = '';
+  const p = peer; peer = null; joinAttempt = null; dropRelay(); hostConn = null; conns.clear(); joining = false; rejoinCode = '';
   try { p && p.destroy(); } catch {}
   players = {}; online = false; isHost = false; game.state = 'lobby'; roomCode = '';
   stopCamera(); Object.assign(track, { seen: false, ell: null, hist: [], rate: 0, dist: null }); heardSeen = false;
@@ -1159,7 +1444,7 @@ let soundOk = false;
 function renderLobby() {
   const un = !online, host = !isGuest(), m = MODE[host ? hostMode : game.mode] || MODE.classic, n = Object.keys(players).length;
   $('#cb').classList.toggle('un', un);
-  $('#cl').textContent = un ? 'No connection' : isHost && codeReady && !netOk ? "Reconnecting… friends can't join yet" : rejoinCode ? 'Lost the host · rejoining…' : 'Room code · tap to share';
+  $('#cl').textContent = un ? 'No connection' : isHost && codeReady && !netOk && !relayUp() ? "Reconnecting… friends can't join yet" : rejoinCode ? 'Lost the host · rejoining…' : 'Room code · tap for QR';
   $('#code').textContent = un ? 'Unsynced' : codeReady ? roomCode : '····';
   $('#shr').classList.toggle('hidden', un);
   $('#un').classList.toggle('hidden', !un);
@@ -1653,9 +1938,10 @@ $('#jb').innerHTML = tk('tG', 'Join', 'Straight to the lobby', 'arrow', BL);
 $('#sb').innerHTML = tk('tSt', 'Start round', '', '', PK);
 $('#pb').innerHTML = tk('tP', 'Pick Classic', '', 'check', YL);
 $('#db').innerHTML = tk('tD', 'Done', "That's me", 'check', BL);
+$('#qb').innerHTML = tk('tQS', 'Share link', 'Send it to the group chat', 'share', BL);
 $('#setB').innerHTML = tk('tSet', 'Done', 'Back to the lobby', 'check', BL);
 $('#ob').innerHTML = tk('tOA', 'Play again', 'Back to the lobby', '', BL);
-$('#shr').innerHTML = ico('share'); $('#dice').innerHTML = ico('dice');
+$('#shr').innerHTML = ico('qr'); $('#dice').innerHTML = ico('dice');
 $('#stC').insertAdjacentHTML('beforeend', ''); $('#stC').children[0].insertAdjacentHTML('afterend', ico('camera'));
 $('#stS').children[0].insertAdjacentHTML('afterend', ico('volume')); $('#stP').children[0].insertAdjacentHTML('afterend', ico('photo'));
 $('#mcs').innerHTML = MODE_LIST.map(m => `<div class="pc"><i class="tape"></i><div class="pic" style="--a:${m[5]};--b:${m[6]}">${ico(m[4])}<span class="stamp">Picked!</span></div><b>${m[1]}</b><small>${m[3]}</small></div>`).join('');
@@ -1742,14 +2028,30 @@ $('#calDone').onclick = () => { store.set('pxPerMm', Math.round(calV * 1000) / 1
 
 // ----- lobby -----
 holdBtn($('#btnLeave'), leaveGame);
-$('#cb').onclick = async () => {
+// Tapping the room code shows a big QR of the join link; any phone camera opens it straight into this room.
+const joinUrl = () => location.origin + location.pathname + '?room=' + roomCode;
+function qrSvg(text) {
+  const q = qrcode(0, 'M'); q.addData(text); q.make();
+  const n = q.getModuleCount(), m = 2;   // quiet zone, in modules (the white card adds more)
+  let d = '';
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) d += `M${c + m} ${r + m}h1v1h-1z`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n + 2 * m} ${n + 2 * m}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
+}
+$('#cb').onclick = () => {
   if (!online || !codeReady) return;
-  const url = location.origin + location.pathname + '?room=' + roomCode;
+  snd.pop(); buzz(10);
+  if (!window.qrcode) { shareJoin(); return; }   // QR library didn't load: fall back to sharing the link
+  $('#qr').innerHTML = qrSvg(joinUrl()); $('#qrC').textContent = roomCode;
+  $('#qo').classList.add('on');
+};
+bind('tQS', () => shareJoin());
+async function shareJoin() {
+  const url = joinUrl();
   try {
     if (navigator.share) await navigator.share({ title: TITLE, text: 'Join my ' + TITLE + ' game: ' + roomCode, url });
     else { await navigator.clipboard.writeText(url); toast('Link copied'); snd.pop(); buzz(10); }
   } catch {}
-};
+}
 // your look: nickname and colour; taken colours are greyed out
 function drawLook() {
   $('#lkA').style.background = cfg.col;

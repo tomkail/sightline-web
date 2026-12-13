@@ -51,7 +51,10 @@ Keep these when changing detection or timing.
 
 - One static file, `index.html`. No build step, no server code. Pushing to `main` deploys to GitHub Pages in about a minute.
 - Custom bullseye detector in plain JavaScript: adaptive threshold, connected components, then "ring with a dot at its centre". Runs on a 640 px frame.
+- If that finds nothing, a second look handles worn targets (scuffs, creases, rubbed or faded ink): it starts from the dot and checks 48 rays for a gap then a dark band at a consistent size. At least 60% of rays must agree, so a half-covered target still doesn't count. Known gap: a dark smudge joining the dot to the ring still defeats both passes.
 - Sync is peer-to-peer through PeerJS. The host owns the roster, the start, eliminations and the winner; each phone does its own tracking.
+- PeerJS's free fallback relay (TURN) has shut down, so phones on mobile data or on Wi-Fi that keeps devices apart can't link directly. The host therefore also listens on two public MQTT brokers (HiveMQ, EMQX), and a joiner whose direct link hasn't opened after 4 s goes through one. Relay topics are a hash of the room code and messages are AES-encrypted with a key made from it (light protection only, as the code is short). Live state is limited to 4 updates a second there, and round photos never use it. A paid or self-hosted TURN server would let every phone link directly again.
+- The host can tap the room code to show a QR of the join link.
 - Phones drop their link to the PeerJS server whenever the browser goes into the background. The host reconnects on the same code, the room code sits in the address bar (so that link is the invite), and players who lose the host rejoin by themselves for up to two minutes.
 - Each round opens on a get-ready camera view and starts by itself once every phone has the target (unsynced: once this phone has it); the host can hold to start anyway.
 - Sound is Web Audio. Vibration is used where it exists (Android; not iPhone Safari).
@@ -81,7 +84,7 @@ The paparazzi look is now in the game: press pass tickets that tear, slab / push
 
 ## Not yet tested on real hardware
 
-Everything so far was checked in a desktop browser with a simulated camera. Still to confirm on phones: detection of hand-drawn targets, usable range per target size, speaker loudness, the iPhone silent-switch bypass, the iPhone screen-size table, real printing, and sync over real networks.
+Everything so far was checked in a desktop browser with a simulated camera. Still to confirm on phones: detection of hand-drawn targets, usable range per target size, speaker loudness, the iPhone silent-switch bypass, the iPhone screen-size table, real printing, sync over real networks (including the relay), and scanning the join QR.
 
 ## Working agreements
 
